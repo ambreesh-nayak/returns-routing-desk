@@ -1,0 +1,5 @@
+apiVersion: v2
+name: industry-app
+description: Portable private-by-default React and API workload chart
+type: application
+version: 0.1.0

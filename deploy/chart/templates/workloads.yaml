@@ -1,0 +1,117 @@
+{{- $root := . }}
+{{- range $name := list "web" "api" }}
+{{- $tier := index $root.Values $name }}
+{{- $image := required (printf "Set %s.image to a scanned registry image digest" $name) $tier.image }}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail (printf "%s.image must end with an immutable sha256 digest" $name) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  {{- if not $root.Values.autoscale }}
+  replicas: {{ $root.Values.minReplicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: "10%"}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+      containers:
+        - name: {{ $name }}
+          image: {{ $image | quote }}
+          {{- with $tier.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          ports:
+            - {name: http, containerPort: {{ $tier.port }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          readinessProbe:
+            httpGet: {path: {{ $tier.healthPath }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+          startupProbe:
+            httpGet: {path: {{ $tier.healthPath }}, port: http}
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 30
+          {{- if or (eq $name "api") $tier.env }}
+          env:
+            {{- if eq $name "api" }}
+            - name: {{ $tier.databaseVariable }}
+              valueFrom:
+                secretKeyRef: {name: {{ $root.Values.databaseSecret }}, key: url}
+            {{- end }}
+            {{- range $key, $value := $tier.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}}
+  ports:
+    - {name: http, port: {{ $tier.port }}, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}}
+{{- if $root.Values.autoscale }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $name }}}
+  minReplicas: {{ $root.Values.minReplicas }}
+  maxReplicas: {{ $root.Values.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 65}
+{{- end }}
+{{- end }}

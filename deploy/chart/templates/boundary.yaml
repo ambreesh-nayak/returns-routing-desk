@@ -1,0 +1,36 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-ingress-only-from-web
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: {{ .Release.Name }}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: web, app.kubernetes.io/instance: {{ .Release.Name }}}
+      ports:
+        - {protocol: TCP, port: {{ .Values.api.port }}}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web-internal
+spec:
+  ingressClassName: {{ required "Select an installed internal ingress class" .Values.ingress.className | quote }}
+  tls:
+    - hosts: [{{ required "Supply the private DNS name" .Values.ingress.hostname | quote }}]
+      secretName: {{ required "Supply a pre-created TLS secret" .Values.ingress.tlsSecret | quote }}
+  rules:
+    - host: {{ .Values.ingress.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port: {name: http}
+{{- end }}

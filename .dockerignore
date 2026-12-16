@@ -1,0 +1,5 @@
+.git
+node_modules
+web
+var
+**/__pycache__

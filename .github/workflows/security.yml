@@ -1,0 +1,49 @@
+name: Release security gates
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Render and check both Helm profiles
+        run: |
+          set -eu
+          ver=v3.19.5
+          tmp=$(mktemp -d)
+          url="https://get.helm.sh/helm-${ver}-linux-amd64.tar.gz"
+          curl -fsSL --retry 2 "$url" -o "$tmp/helm.tar.gz"
+          sum=$(curl -fsSL --retry 2 "$url.sha256" | awk 'NR==1 {print $1}')
+          printf '%s  %s\n' "$sum" "$tmp/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/helm.tar.gz" -C "$tmp" linux-amd64/helm
+          helm="$tmp/linux-amd64/helm"
+          digest=$(printf '%064d' 0)
+          images="web.image=example.invalid/web@sha256:$digest,api.image=example.invalid/api@sha256:$digest"
+          mkdir -p "$RUNNER_TEMP/industry-manifests"
+          "$helm" lint deploy/chart --strict --set-string "$images"
+          "$helm" lint deploy/chart --strict --set-string "$images" -f deploy/chart/values-scale.yaml
+          "$helm" template industry-app deploy/chart --set-string "$images" > "$RUNNER_TEMP/industry-manifests/lab.yaml"
+          "$helm" template industry-app deploy/chart --set-string "$images" -f deploy/chart/values-scale.yaml > "$RUNNER_TEMP/industry-manifests/scale.yaml"
+      - name: Scan secrets and rendered Kubernetes
+        run: |
+          scanner=aquasec/trivy:0.67.2
+          docker run --rm -v "$PWD:/src:ro" "$scanner" fs --scanners secret --exit-code 1 /src
+          docker run --rm -v "$RUNNER_TEMP/industry-manifests:/src:ro" "$scanner" config --severity HIGH,CRITICAL --exit-code 1 /src
+      - name: Run Python static security checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sast"
+          "$RUNNER_TEMP/sast/bin/python" -m pip install bandit==1.9.4
+          "$RUNNER_TEMP/sast/bin/bandit" --severity-level medium --confidence-level medium api.py policy.py web.py
+      - name: Build and scan the runtime images
+        run: |
+          docker build -t portfolio-web:verification web
+          docker build -t portfolio-api:verification -f api.Dockerfile .
+          scanner=aquasec/trivy:0.67.2
+          for tier in web api; do
+            docker save "portfolio-$tier:verification" -o "$RUNNER_TEMP/$tier.tar"
+            docker run --rm -v "$RUNNER_TEMP/$tier.tar:/image.tar:ro" "$scanner" image --input /image.tar --severity HIGH,CRITICAL --exit-code 1
+          done

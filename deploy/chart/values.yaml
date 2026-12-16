@@ -1,0 +1,21 @@
+web:
+  image: ""
+  port: 8080
+  healthPath: /healthz
+api:
+  image: ""
+  port: 8081
+  healthPath: /health
+  databaseVariable: LAB_DATABASE_URL
+  env:
+    LAB_BIND_HOST: "0.0.0.0"
+    LAB_TRUST_PROXY: "1"
+databaseSecret: industry-db
+minReplicas: 2
+maxReplicas: 6
+autoscale: true
+ingress:
+  enabled: false
+  className: ""
+  hostname: ""
+  tlsSecret: ""
